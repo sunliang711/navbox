@@ -165,6 +165,10 @@ export function createSite(req: SiteSaveReq): Promise<Site> {
   return jsonRequest<Site>('/api/v1/admin/sites', 'POST', req);
 }
 
+export function duplicateSite(id: string): Promise<Site> {
+  return jsonRequest<Site>(`/api/v1/admin/sites/${encodeURIComponent(id)}/duplicate`, 'POST');
+}
+
 export function updateSite(id: string, req: SiteSaveReq): Promise<Site> {
   return jsonRequest<Site>(`/api/v1/admin/sites/${id}`, 'PUT', req);
 }

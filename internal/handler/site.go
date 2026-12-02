@@ -28,6 +28,7 @@ func (h *SiteHandler) RegisterPublicRoutes(rg *gin.RouterGroup) {
 func (h *SiteHandler) RegisterAdminRoutes(rg *gin.RouterGroup) {
 	rg.GET("/sites", h.ListAdminSites)
 	rg.POST("/sites", h.CreateSite)
+	rg.POST("/sites/:id/duplicate", h.DuplicateSite)
 	rg.PUT("/sites/:id", h.UpdateSite)
 	rg.DELETE("/sites/:id", h.DeleteSite)
 	rg.POST("/sites/batch-delete", h.BatchDeleteSites)
@@ -74,6 +75,22 @@ func (h *SiteHandler) CreateSite(c *gin.Context) {
 		"title":       site.Title,
 		"default_url": site.DefaultURL,
 		"is_enabled":  site.IsEnabled,
+	})
+	response.OK(c, site)
+}
+
+func (h *SiteHandler) DuplicateSite(c *gin.Context) {
+	sourceID := c.Param("id")
+	site, err := h.service.DuplicateSite(c.Request.Context(), sourceID)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	recordAdminAudit(c, h.auditSvc, "site.duplicate", "site", site.ID, service.AuditStatusSuccess, map[string]any{
+		"source_site_id": sourceID,
+		"title":          site.Title,
+		"default_url":    site.DefaultURL,
+		"is_enabled":     site.IsEnabled,
 	})
 	response.OK(c, site)
 }

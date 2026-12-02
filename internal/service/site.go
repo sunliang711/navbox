@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -22,6 +23,8 @@ const (
 	siteTagMatchAny       = "any"
 	defaultOpenMethod     = "new_window"
 	defaultIconType       = "text"
+	siteCopySuffix        = " (copy)"
+	siteTitleMaxRunes     = 120
 )
 
 var autoFetchSiteIconTimeout = 2 * time.Second
@@ -30,6 +33,7 @@ type SiteService interface {
 	ListSites(ctx context.Context, query dto.SiteListQuery) ([]dto.SiteResp, error)
 	GetSite(ctx context.Context, id string) (*dto.SiteResp, error)
 	CreateSite(ctx context.Context, req dto.SiteSaveReq) (*dto.SiteResp, error)
+	DuplicateSite(ctx context.Context, id string) (*dto.SiteResp, error)
 	UpdateSite(ctx context.Context, id string, req dto.SiteSaveReq) (*dto.SiteResp, error)
 	DeleteSite(ctx context.Context, id string) error
 	BatchDeleteSites(ctx context.Context, req dto.BatchDeleteSitesReq) error
@@ -116,6 +120,59 @@ func (s *siteService) CreateSite(ctx context.Context, req dto.SiteSaveReq) (*dto
 		return nil, err
 	}
 	return s.getSiteResp(ctx, site.ID)
+}
+
+func (s *siteService) DuplicateSite(ctx context.Context, id string) (*dto.SiteResp, error) {
+	siteID, err := parseUUID(id)
+	if err != nil {
+		return nil, err
+	}
+	source, err := s.siteRepo.GetByID(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	if source == nil {
+		return nil, ErrNotFound
+	}
+
+	tagsBySiteID, err := s.siteRepo.GetTagsBySiteIDs(ctx, []uuid.UUID{siteID})
+	if err != nil {
+		return nil, err
+	}
+	sourceTags := tagsBySiteID[siteID]
+	tagIDs := make([]uuid.UUID, 0, len(sourceTags))
+	for _, tag := range sourceTags {
+		tagIDs = append(tagIDs, tag.ID)
+	}
+
+	openMethod := strings.TrimSpace(source.OpenMethod)
+	if openMethod == "" {
+		openMethod = defaultOpenMethod
+	}
+	iconType := strings.TrimSpace(source.IconType)
+	if iconType == "" {
+		iconType = defaultIconType
+	}
+	enabled := source.Enabled()
+	copied := model.Site{
+		Title:           buildCopiedSiteTitle(source.Title),
+		Description:     source.Description,
+		DefaultURL:      source.DefaultURL,
+		LANURL:          source.LANURL,
+		OpenMethod:      openMethod,
+		IconType:        iconType,
+		IconValue:       source.IconValue,
+		BackgroundColor: source.BackgroundColor,
+		OnlyName:        source.OnlyName,
+		IsEnabled:       &enabled,
+		IsFavorite:      source.IsFavorite,
+		SortOrder:       source.SortOrder,
+	}
+	// 直接写入数据库，避免触发新增站点时的自动图标抓取。
+	if err := s.siteRepo.CreateWithTags(ctx, &copied, tagIDs); err != nil {
+		return nil, err
+	}
+	return s.getSiteResp(ctx, copied.ID)
 }
 
 func (s *siteService) UpdateSite(ctx context.Context, id string, req dto.SiteSaveReq) (*dto.SiteResp, error) {
@@ -282,6 +339,19 @@ func siteFromReq(req dto.SiteSaveReq) model.Site {
 
 func shouldAutoFetchSiteIcon(site model.Site) bool {
 	return strings.TrimSpace(site.IconValue) == "" && strings.TrimSpace(site.DefaultURL) != ""
+}
+
+func buildCopiedSiteTitle(title string) string {
+	trimmed := strings.TrimSpace(title)
+	if trimmed == "" {
+		return "(copy)"
+	}
+	maxBaseRunes := siteTitleMaxRunes - utf8.RuneCountInString(siteCopySuffix)
+	runes := []rune(trimmed)
+	if len(runes) > maxBaseRunes {
+		trimmed = string(runes[:maxBaseRunes])
+	}
+	return trimmed + siteCopySuffix
 }
 
 func normalizeSiteTagMatch(tagMatch string) string {

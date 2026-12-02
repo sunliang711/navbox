@@ -75,6 +75,9 @@ func (s *stubRouterSiteService) GetSite(context.Context, string) (*dto.SiteResp,
 func (s *stubRouterSiteService) CreateSite(context.Context, dto.SiteSaveReq) (*dto.SiteResp, error) {
 	return nil, nil
 }
+func (s *stubRouterSiteService) DuplicateSite(context.Context, string) (*dto.SiteResp, error) {
+	return nil, nil
+}
 func (s *stubRouterSiteService) UpdateSite(context.Context, string, dto.SiteSaveReq) (*dto.SiteResp, error) {
 	return nil, nil
 }

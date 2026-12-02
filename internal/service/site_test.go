@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"mime/multipart"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,8 +16,11 @@ import (
 )
 
 type stubSiteRepo struct {
-	filter repo.SiteListFilter
-	created *model.Site
+	filter        repo.SiteListFilter
+	created       *model.Site
+	createdTagIDs []uuid.UUID
+	sites         map[uuid.UUID]*model.Site
+	tags          map[uuid.UUID][]model.Tag
 }
 
 func (r *stubSiteRepo) Count(context.Context) (int64, error) { return 0, nil }
@@ -31,20 +35,48 @@ func (r *stubSiteRepo) GetByID(_ context.Context, id uuid.UUID) (*model.Site, er
 	if r.created != nil && r.created.ID == id {
 		return r.created, nil
 	}
+	if r.sites != nil {
+		if site, ok := r.sites[id]; ok {
+			return site, nil
+		}
+	}
 	return nil, nil
 }
-func (r *stubSiteRepo) GetTagsBySiteIDs(context.Context, []uuid.UUID) (map[uuid.UUID][]model.Tag, error) {
-	return map[uuid.UUID][]model.Tag{}, nil
+func (r *stubSiteRepo) GetTagsBySiteIDs(_ context.Context, siteIDs []uuid.UUID) (map[uuid.UUID][]model.Tag, error) {
+	res := map[uuid.UUID][]model.Tag{}
+	for _, id := range siteIDs {
+		if r.tags != nil && len(r.tags[id]) > 0 {
+			res[id] = r.tags[id]
+		}
+	}
+	return res, nil
 }
 func (r *stubSiteRepo) CountByTagIDs(context.Context, []uuid.UUID) (map[uuid.UUID]int64, error) {
 	return map[uuid.UUID]int64{}, nil
 }
-func (r *stubSiteRepo) CreateWithTags(_ context.Context, site *model.Site, _ []uuid.UUID) error {
+func (r *stubSiteRepo) CreateWithTags(_ context.Context, site *model.Site, tagIDs []uuid.UUID) error {
 	if site.ID == uuid.Nil {
 		site.ID = uuid.New()
 	}
 	copySite := *site
 	r.created = &copySite
+	r.createdTagIDs = append([]uuid.UUID(nil), tagIDs...)
+	if r.tags != nil && len(tagIDs) > 0 {
+		for _, sourceTags := range r.tags {
+			var matched []model.Tag
+			for _, t := range sourceTags {
+				for _, tid := range tagIDs {
+					if t.ID == tid {
+						matched = append(matched, t)
+					}
+				}
+			}
+			if len(matched) == len(tagIDs) {
+				r.tags[site.ID] = matched
+				break
+			}
+		}
+	}
 	return nil
 }
 func (r *stubSiteRepo) UpdateWithTags(context.Context, *model.Site, []uuid.UUID) error { return nil }
@@ -174,4 +206,91 @@ func TestSiteServiceVisibility(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, !admin, r.filter.EnabledOnly)
 	}
+}
+
+func TestDuplicateSiteCopiesFieldsTagsAndAppendsSuffix(t *testing.T) {
+	sourceID := uuid.New()
+	tagID := uuid.New()
+	disabled := false
+	siteRepo := &stubSiteRepo{
+		sites: map[uuid.UUID]*model.Site{
+			sourceID: {
+				Base:            model.Base{ID: sourceID},
+				Title:           "Grafana",
+				Description:     "Metrics dashboard",
+				DefaultURL:      "https://grafana.example.com",
+				LANURL:          "http://192.168.1.10:3000",
+				OpenMethod:      "current_window",
+				IconType:        "text",
+				IconValue:       "",
+				BackgroundColor: "#112233",
+				OnlyName:        true,
+				IsEnabled:       &disabled,
+				IsFavorite:      true,
+				SortOrder:       42,
+			},
+		},
+		tags: map[uuid.UUID][]model.Tag{
+			sourceID: {
+				{Base: model.Base{ID: tagID}, Name: "Ops"},
+			},
+		},
+	}
+	iconSvc := &stubIconService{
+		fetchFn: func(context.Context, string) (*dto.IconResp, error) {
+			t.Fatal("DuplicateSite should not auto-fetch icon")
+			return nil, nil
+		},
+	}
+	svc := NewSiteService(siteRepo, &stubSiteTagRepo{}, iconSvc)
+
+	resp, err := svc.DuplicateSite(context.Background(), sourceID.String())
+	require.NoError(t, err)
+	require.NotEqual(t, sourceID.String(), resp.ID)
+	require.Equal(t, "Grafana (copy)", resp.Title)
+	require.Equal(t, "Metrics dashboard", resp.Description)
+	require.Equal(t, "https://grafana.example.com", resp.DefaultURL)
+	require.Equal(t, "http://192.168.1.10:3000", resp.LANURL)
+	require.Equal(t, "current_window", resp.OpenMethod)
+	require.Equal(t, "text", resp.IconType)
+	require.Empty(t, resp.IconValue)
+	require.Equal(t, "#112233", resp.BackgroundColor)
+	require.True(t, resp.OnlyName)
+	require.False(t, resp.IsEnabled)
+	require.True(t, resp.IsFavorite)
+	require.Equal(t, 42, resp.SortOrder)
+	require.Len(t, resp.Tags, 1)
+	require.Equal(t, tagID.String(), resp.Tags[0].ID)
+	require.Equal(t, []uuid.UUID{tagID}, siteRepo.createdTagIDs)
+	require.Equal(t, 0, iconSvc.calls)
+}
+
+func TestDuplicateSiteTruncatesLongTitleWithinLimit(t *testing.T) {
+	sourceID := uuid.New()
+	longTitle := strings.Repeat("站", 120)
+	siteRepo := &stubSiteRepo{
+		sites: map[uuid.UUID]*model.Site{
+			sourceID: {
+				Base:       model.Base{ID: sourceID},
+				Title:      longTitle,
+				DefaultURL: "https://example.com",
+			},
+		},
+	}
+	svc := NewSiteService(siteRepo, &stubSiteTagRepo{}, nil)
+
+	resp, err := svc.DuplicateSite(context.Background(), sourceID.String())
+	require.NoError(t, err)
+	require.Len(t, []rune(resp.Title), 120)
+	require.True(t, strings.HasSuffix(resp.Title, " (copy)"))
+}
+
+func TestDuplicateSiteNotFoundAndInvalidID(t *testing.T) {
+	svc := NewSiteService(&stubSiteRepo{}, &stubSiteTagRepo{}, nil)
+
+	_, err := svc.DuplicateSite(context.Background(), "not-a-uuid")
+	require.ErrorIs(t, err, ErrInvalidInput)
+
+	_, err = svc.DuplicateSite(context.Background(), uuid.New().String())
+	require.ErrorIs(t, err, ErrNotFound)
 }

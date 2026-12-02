@@ -19,6 +19,7 @@ export const AUDIT_ACTION_GROUPS: AuditActionGroup[] = [
     labelKey: 'auditActionGroupSite',
     options: [
       { value: 'site.create', labelKey: 'auditActionSiteCreate' },
+      { value: 'site.duplicate', labelKey: 'auditActionSiteDuplicate' },
       { value: 'site.update', labelKey: 'auditActionSiteUpdate' },
       { value: 'site.delete', labelKey: 'auditActionSiteDelete' },
       { value: 'site.batch_delete', labelKey: 'auditActionSiteBatchDelete' },
@@ -253,6 +254,7 @@ export function formatAuditResource(
 
   switch (item.action) {
     case 'site.create':
+    case 'site.duplicate':
     case 'site.update':
     case 'site.delete': {
       const title = asStr(detail.title);

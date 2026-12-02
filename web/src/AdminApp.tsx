@@ -5,6 +5,7 @@ import {
   Check,
   CircleDashed,
   Clock,
+  Copy,
   Download,
   FileUp,
   Globe,
@@ -39,6 +40,7 @@ import {
   createTag,
   deleteSite,
   deleteTag,
+  duplicateSite,
   exportConfig,
   fetchWebsiteIcon,
   getAdminSession,
@@ -140,6 +142,7 @@ export function AdminApp({ onNavigate }: { onNavigate?: (path: string) => void }
   const [editingSiteId, setEditingSiteId] = useState('');
   const [sitePanelOpen, setSitePanelOpen] = useState(false);
   const [savingSite, setSavingSite] = useState(false);
+  const [duplicatingSiteId, setDuplicatingSiteId] = useState('');
   const [iconFetching, setIconFetching] = useState(false);
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
   const [tagDraft, setTagDraft] = useState<TagSaveReq>(emptyTagForm);
@@ -148,6 +151,7 @@ export function AdminApp({ onNavigate }: { onNavigate?: (path: string) => void }
   const [savingTag, setSavingTag] = useState(false);
   const [restoringPassword, setRestoringPassword] = useState(false);
   const savingSiteRef = useRef(false);
+  const duplicatingSiteRef = useRef(false);
   const savingTagRef = useRef(false);
   const loggingInRef = useRef(false);
   const reauthOpenRef = useRef(false);
@@ -463,6 +467,8 @@ export function AdminApp({ onNavigate }: { onNavigate?: (path: string) => void }
     setSites([]);
     setTags([]);
     setSelectedSiteIds([]);
+    duplicatingSiteRef.current = false;
+    setDuplicatingSiteId('');
     setSiteDraft(emptySiteForm);
     setTagDraft(emptyTagForm);
     setSitePanelOpen(false);
@@ -526,6 +532,27 @@ export function AdminApp({ onNavigate }: { onNavigate?: (path: string) => void }
     } finally {
       savingSiteRef.current = false;
       setSavingSite(false);
+    }
+  }
+
+  async function handleDuplicateSite(site: Site) {
+    if (duplicatingSiteRef.current) {
+      return;
+    }
+    duplicatingSiteRef.current = true;
+    setDuplicatingSiteId(site.id);
+    try {
+      const created = await duplicateSite(site.id);
+      await refreshData();
+      openEditSite(created);
+      setNotice(t('siteDuplicated'));
+    } catch (error) {
+      if (!handleAdminError(error)) {
+        setNotice(error instanceof Error && error.message ? error.message : t('siteDuplicateFailed'));
+      }
+    } finally {
+      duplicatingSiteRef.current = false;
+      setDuplicatingSiteId('');
     }
   }
 
@@ -1492,6 +1519,19 @@ export function AdminApp({ onNavigate }: { onNavigate?: (path: string) => void }
                             </td>
                             <td className="actions-cell" data-label={t('actions')}>
                               <div className="row-actions">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDuplicateSite(site)}
+                                  disabled={duplicatingSiteId !== ''}
+                                  title={t('copySite')}
+                                  aria-label={`${t('copySite')} ${site.title}`}
+                                >
+                                  {duplicatingSiteId === site.id ? (
+                                    <Loader2 className="spin" size={16} aria-hidden="true" />
+                                  ) : (
+                                    <Copy size={16} aria-hidden="true" />
+                                  )}
+                                </button>
                                 <button type="button" onClick={() => openEditSite(site)} title={t('editSite')}>
                                   <Pencil size={16} aria-hidden="true" />
                                 </button>
@@ -1513,9 +1553,12 @@ export function AdminApp({ onNavigate }: { onNavigate?: (path: string) => void }
                         selected={selectedSiteSet.has(site.id)}
                         selectionMode={siteSelectionMode}
                         sortMode={mobileSiteSortMode}
+                        duplicating={duplicatingSiteId === site.id}
+                        duplicateDisabled={duplicatingSiteId !== ''}
                         canMoveUp={index > 0}
                         canMoveDown={index < filteredSites.length - 1}
                         onToggleSelection={() => toggleSiteSelection(site.id)}
+                        onDuplicate={() => void handleDuplicateSite(site)}
                         onEdit={() => openEditSite(site)}
                         onDelete={() => removeSite(site)}
                         onMoveUp={() => moveSiteByStep(site.id, -1)}
@@ -2268,9 +2311,12 @@ function MobileSiteCard({
   selected,
   selectionMode,
   sortMode,
+  duplicating,
+  duplicateDisabled,
   canMoveUp,
   canMoveDown,
   onToggleSelection,
+  onDuplicate,
   onEdit,
   onDelete,
   onMoveUp,
@@ -2280,9 +2326,12 @@ function MobileSiteCard({
   selected: boolean;
   selectionMode: boolean;
   sortMode: boolean;
+  duplicating: boolean;
+  duplicateDisabled: boolean;
   canMoveUp: boolean;
   canMoveDown: boolean;
   onToggleSelection: () => void;
+  onDuplicate: () => void;
   onEdit: () => void;
   onDelete: () => void;
   onMoveUp: () => void;
@@ -2308,6 +2357,19 @@ function MobileSiteCard({
           <span>{site.default_url}</span>
         </div>
         <div className="row-actions mobile-row-actions">
+          <button
+            type="button"
+            onClick={onDuplicate}
+            disabled={duplicateDisabled}
+            title={t('copySite')}
+            aria-label={`${t('copySite')} ${site.title}`}
+          >
+            {duplicating ? (
+              <Loader2 className="spin" size={16} aria-hidden="true" />
+            ) : (
+              <Copy size={16} aria-hidden="true" />
+            )}
+          </button>
           <button type="button" onClick={onEdit} title={t('editSite')}>
             <Pencil size={16} aria-hidden="true" />
           </button>
