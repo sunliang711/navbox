@@ -1,8 +1,10 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -237,4 +239,62 @@ func TestCronHandlerRoutesAndAuditRecording(t *testing.T) {
 	testDetail, ok := auditSvc.recorded[2].Detail.(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, service.JobKeySafeKeepBackup, testDetail["job_key"])
+}
+
+type stubImportExportHandlerSvc struct {
+	archive *dto.ExportArchiveResp
+	report  *dto.ImportReportResp
+}
+
+func (s *stubImportExportHandlerSvc) Export(_ context.Context, _ dto.ExportReq) (*dto.ExportArchiveResp, error) {
+	return s.archive, nil
+}
+
+func (s *stubImportExportHandlerSvc) Import(_ context.Context, _ multipart.File) (*dto.ImportReportResp, error) {
+	return s.report, nil
+}
+
+func TestImportExportHandlerAuditIncludesSafeKeep(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	auditSvc := &stubAuditService{}
+	ieSvc := &stubImportExportHandlerSvc{
+		archive: &dto.ExportArchiveResp{
+			FileName:         "navbox-export.zip",
+			Content:          []byte("zipdata"),
+			IncludedSafeKeep: true,
+		},
+		report: &dto.ImportReportResp{
+			Imported: dto.ImportCountResp{Sites: 1, SafeKeep: 1},
+		},
+	}
+
+	router := gin.New()
+	admin := router.Group("/api/v1/admin")
+	NewImportExportHandler(ieSvc, auditSvc, zerolog.Nop()).RegisterAdminRoutes(admin)
+
+	expRec := httptest.NewRecorder()
+	expReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/export", strings.NewReader(`{"include_safekeep":true}`))
+	expReq.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(expRec, expReq)
+	require.Equal(t, http.StatusOK, expRec.Code)
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, err := mw.CreateFormFile("file", "backup.zip")
+	require.NoError(t, err)
+	_, err = fw.Write([]byte("zip"))
+	require.NoError(t, err)
+	require.NoError(t, mw.Close())
+
+	impRec := httptest.NewRecorder()
+	impReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/import", &body)
+	impReq.Header.Set("Content-Type", mw.FormDataContentType())
+	router.ServeHTTP(impRec, impReq)
+	require.Equal(t, http.StatusOK, impRec.Code)
+	require.Contains(t, impRec.Body.String(), `"safekeep":1`)
+
+	require.Len(t, auditSvc.recorded, 2)
+	expDetail, ok := auditSvc.recorded[0].Detail.(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, true, expDetail["include_safekeep"])
 }

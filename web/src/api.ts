@@ -244,7 +244,11 @@ export function listAdminIcons(query: IconListQuery = {}): Promise<IconListResp>
   return request<IconListResp>(`/api/v1/admin/icons${suffix ? `?${suffix}` : ''}`);
 }
 
-export async function exportConfig(req: { site_ids?: string[]; tag_ids?: string[] }): Promise<ExportFile> {
+export async function exportConfig(req: {
+  site_ids?: string[];
+  tag_ids?: string[];
+  include_safekeep?: boolean;
+}): Promise<ExportFile> {
   const response = await fetch('/api/v1/admin/export', {
     method: 'POST',
     credentials: 'include',

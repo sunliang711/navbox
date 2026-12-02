@@ -53,6 +53,7 @@ func (h *ImportExportHandler) Export(c *gin.Context) {
 		"size_bytes":        len(archive.Content),
 		"site_filter_count": len(req.SiteIDs),
 		"tag_filter_count":  len(req.TagIDs),
+		"include_safekeep":  archive.IncludedSafeKeep,
 	})
 	c.Header("Content-Type", "application/zip")
 	c.Header("Content-Disposition", `attachment; filename="`+archive.FileName+`"`)

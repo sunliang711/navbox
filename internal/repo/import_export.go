@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -39,16 +40,18 @@ type ImportExistingData struct {
 }
 
 type ImportBatch struct {
-	Sites    []model.Site
-	Tags     []model.Tag
-	Icons    []model.Icon
-	SiteTags []model.SiteTag
+	Sites       []model.Site
+	Tags        []model.Tag
+	Icons       []model.Icon
+	SiteTags    []model.SiteTag
+	SafeKeepJob *model.CronJob
 }
 
 type ImportExportRepo interface {
 	LoadExportData(ctx context.Context, filter ExportFilter) (ExportData, error)
 	ListAllIcons(ctx context.Context) ([]model.Icon, error)
 	ListIconsByFileNames(ctx context.Context, fileNames []string) ([]model.Icon, error)
+	LoadSafeKeepJob(ctx context.Context) (*model.CronJob, error)
 	LoadImportExistingData(ctx context.Context, keys ImportLookupKeys) (ImportExistingData, error)
 	Import(ctx context.Context, batch ImportBatch) error
 }
@@ -143,6 +146,17 @@ func (r *importExportRepo) ListIconsByFileNames(ctx context.Context, fileNames [
 	return icons, nil
 }
 
+func (r *importExportRepo) LoadSafeKeepJob(ctx context.Context) (*model.CronJob, error) {
+	var job model.CronJob
+	if err := r.db.WithContext(ctx).Take(&job, "job_key = ?", "safekeep_backup").Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("load safekeep cron job: %w", err)
+	}
+	return &job, nil
+}
+
 func (r *importExportRepo) LoadImportExistingData(ctx context.Context, keys ImportLookupKeys) (ImportExistingData, error) {
 	var data ImportExistingData
 
@@ -210,6 +224,20 @@ func (r *importExportRepo) Import(ctx context.Context, batch ImportBatch) error 
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).
 				CreateInBatches(batch.SiteTags, importExportBatchSize).Error; err != nil {
 				return fmt.Errorf("import site tags: %w", err)
+			}
+		}
+		if batch.SafeKeepJob != nil {
+			if err := tx.Clauses(clause.OnConflict{
+				Columns: []clause.Column{{Name: "job_key"}},
+				DoUpdates: clause.AssignmentColumns([]string{
+					"cron_expr",
+					"enabled",
+					"timeout_sec",
+					"config_json",
+					"updated_at",
+				}),
+			}).Create(batch.SafeKeepJob).Error; err != nil {
+				return fmt.Errorf("import safekeep job: %w", err)
 			}
 		}
 		return nil

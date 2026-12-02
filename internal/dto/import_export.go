@@ -3,21 +3,38 @@ package dto
 import "time"
 
 type ExportReq struct {
-	SiteIDs []string `json:"site_ids"`
-	TagIDs  []string `json:"tag_ids"`
+	SiteIDs         []string `json:"site_ids"`
+	TagIDs          []string `json:"tag_ids"`
+	IncludeSafeKeep *bool    `json:"include_safekeep,omitempty"`
 }
 
 type ExportArchiveResp struct {
-	FileName string
-	Content  []byte
+	FileName         string
+	Content          []byte
+	IncludedSafeKeep bool
 }
 
 type NavboxArchive struct {
-	Version    int           `json:"version"`
-	ExportedAt time.Time     `json:"exported_at"`
-	Sites      []ArchiveSite `json:"sites"`
-	Tags       []ArchiveTag  `json:"tags"`
-	Icons      []ArchiveIcon `json:"icons"`
+	Version    int                    `json:"version"`
+	ExportedAt time.Time              `json:"exported_at"`
+	Sites      []ArchiveSite          `json:"sites"`
+	Tags       []ArchiveTag           `json:"tags"`
+	Icons      []ArchiveIcon          `json:"icons"`
+	SafeKeep   *ArchiveSafeKeepConfig `json:"safekeep,omitempty"`
+}
+
+type ArchiveSafeKeepConfig struct {
+	CronExpr      string `json:"cron_expr"`
+	Enabled       bool   `json:"enabled"`
+	TimeoutSec    int    `json:"timeout_sec"`
+	APIBaseURL    string `json:"api_base_url"`
+	APIKey        string `json:"api_key,omitempty"`
+	Targets       string `json:"targets"`
+	Path          string `json:"path"`
+	Mode          string `json:"mode"`
+	Rename        string `json:"rename"`
+	SkipDedup     bool   `json:"skip_dedup"`
+	SkipTLSVerify bool   `json:"skip_tls_verify"`
 }
 
 type ArchiveSite struct {
@@ -73,6 +90,7 @@ type ImportCountResp struct {
 	Tags      int `json:"tags"`
 	Icons     int `json:"icons"`
 	Relations int `json:"relations"`
+	SafeKeep  int `json:"safekeep"`
 }
 
 type ImportConflictResp struct {

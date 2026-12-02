@@ -12,7 +12,7 @@ Navbox 是一个自托管导航站。后端使用 Go + Gin + GORM + PostgreSQL�
 - 网站和 Tag 的新增、编辑、删除、排序。
 - 网站批量删除、批量添加 Tag、批量移除 Tag。
 - icon 上传，文件保存到 `./data/uploads/`。
-- 配置 zip 导入导出，包含 `navbox.json` 和 `icons/`。
+- 配置 zip 导入导出，包含 `navbox.json`、`icons/` 及可选的 SafeKeep 定时备份配置。
 - 定时任务调度：支持在线配置 Cron 周期、预览未来触发时间、手动立即执行、查看执行历史，内置 **SafeKeep 全量数据定时备份**（默认每周一 04:00 导出全部数据并通过 SafeKeep API 上传备份，可自定义周期、路径、目标上游与同步/异步模式）、过期审计日志清理与任务记录清理。
 - 审计日志：记录管理员登录/改密、网站与 Tag 变更、导入导出、定时任务执行等操作轨迹，支持多条件筛选、查看 JSON 详情及 CSV / JSON 导出。
 
@@ -134,14 +134,14 @@ postgres_data:/var/lib/postgresql/data
 
 ## 导入导出
 
-admin 页面支持导出全部、导出选中网站、导出选中 Tag。导出文件为 zip 包：
+admin 页面支持导出全部、导出选中网站、导出选中 Tag，并可选择是否包含 SafeKeep 定时备份配置（全量导出默认包含，导出压缩包内以明文保存 API Key 以便跨环境迁移）。导出文件为 zip 包：
 
 ```text
 navbox.json
 icons/
 ```
 
-导入时遇到冲突数据会跳过并返回报告，不覆盖已有数据。
+导入时遇到冲突数据（包括目标环境已配置 SafeKeep 备份任务的情况）会跳过并返回报告，不覆盖已有数据；导入 SafeKeep 配置后会自动使用当前环境的主密钥重新加密 API Key 并重载定时调度。
 
 ## admin 密码恢复
 

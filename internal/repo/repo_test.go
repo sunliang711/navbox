@@ -135,3 +135,15 @@ func TestApplyAuditFilterParentheses(t *testing.T) {
 	require.Contains(t, sql, "action ILIKE")
 	require.Contains(t, sql, "(actor_name ILIKE")
 }
+
+func TestImportExportRepoLoadSafeKeepJob(t *testing.T) {
+	db, mock := newMockDB(t)
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT * FROM "cron_jobs" WHERE job_key = $1 LIMIT $2`)).
+		WithArgs("safekeep_backup", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "job_key"}))
+
+	job, err := NewImportExportRepo(db).LoadSafeKeepJob(context.Background())
+	require.NoError(t, err)
+	require.Nil(t, job)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

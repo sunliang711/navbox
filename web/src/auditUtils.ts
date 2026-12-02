@@ -336,12 +336,16 @@ export function formatAuditResource(
       const sizeBytes = asNum(detail.size_bytes);
       const siteCount = asNum(detail.site_filter_count) ?? 0;
       const tagCount = asNum(detail.tag_filter_count) ?? 0;
+      const includeSafeKeep = asBool(detail.include_safekeep);
       const parts: string[] = [];
       if (sizeBytes !== null) parts.push(formatBytes(sizeBytes));
       if (siteCount > 0 || tagCount > 0) {
         parts.push(isEn ? 'Filtered export' : '按条件筛选导出');
       } else if (item.status === 'success') {
         parts.push(isEn ? 'Full backup' : '全量导出');
+      }
+      if (includeSafeKeep) {
+        parts.push(isEn ? 'Includes SafeKeep' : '含 SafeKeep 配置');
       }
       return {
         typeLabel,
@@ -358,9 +362,10 @@ export function formatAuditResource(
         const sites = asNum(imported.sites) ?? 0;
         const tags = asNum(imported.tags) ?? 0;
         const icons = asNum(imported.icons) ?? 0;
+        const safekeep = asNum(imported.safekeep) ?? 0;
         summary = isEn
-          ? `Imported ${sites} sites, ${tags} tags, ${icons} icons`
-          : `导入 ${sites} 网站 · ${tags} 标签 · ${icons} 图标`;
+          ? `Imported ${sites} sites, ${tags} tags, ${icons} icons${safekeep > 0 ? ', SafeKeep config' : ''}`
+          : `导入 ${sites} 网站 · ${tags} 标签 · ${icons} 图标${safekeep > 0 ? ' · SafeKeep 配置' : ''}`;
       } else if (sizeBytes !== null) {
         summary = formatBytes(sizeBytes);
       }

@@ -2119,6 +2119,10 @@ input[type='color'] {
   text-overflow: ellipsis;
 }
 
+.export-option-wrap .export-option-main span {
+  white-space: normal;
+}
+
 .file-button {
   position: relative;
   overflow: hidden;

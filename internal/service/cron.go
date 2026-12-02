@@ -173,6 +173,10 @@ func NewCronService(params CronServiceParams) CronService {
 		appCancel:       appCancel,
 	}
 
+	if hook, ok := params.ImportExportSvc.(interface{ SetCronReloader(func(context.Context) error) }); ok {
+		hook.SetCronReloader(svc.ReloadAll)
+	}
+
 	params.Lifecycle.Append(fx.Hook{
 		OnStart: func(ctx context.Context) error {
 			if params.Config.Restore.Enabled() {
@@ -193,20 +197,24 @@ func NewCronService(params CronServiceParams) CronService {
 	return svc
 }
 
+func defaultSafeKeepCronJob(now time.Time) model.CronJob {
+	return model.CronJob{
+		Base:        model.Base{ID: uuid.New(), CreatedAt: now, UpdatedAt: now},
+		JobKey:      JobKeySafeKeepBackup,
+		Name:        "SafeKeep 全量数据定时备份",
+		Description: "定期导出全部导航数据与图标（zip 压缩包），并通过 SafeKeep API 自动上传备份。默认每周执行一次，支持自定义周期与目标上游。",
+		CronExpr:    DefaultCronScheduleFor(JobKeySafeKeepBackup),
+		Enabled:     false,
+		TimeoutSec:  DefaultCronTimeoutFor(JobKeySafeKeepBackup),
+		ConfigJSON:  `{"api_base_url":"","targets":"","path":"navbox-backups","mode":"sync","rename":"","skip_dedup":false,"skip_tls_verify":false}`,
+		LastStatus:  "never",
+	}
+}
+
 func defaultCronJobs() []model.CronJob {
 	now := time.Now().UTC()
 	return []model.CronJob{
-		{
-			Base:        model.Base{ID: uuid.New(), CreatedAt: now, UpdatedAt: now},
-			JobKey:      JobKeySafeKeepBackup,
-			Name:        "SafeKeep 全量数据定时备份",
-			Description: "定期导出全部导航数据与图标（zip 压缩包），并通过 SafeKeep API 自动上传备份。默认每周执行一次，支持自定义周期与目标上游。",
-			CronExpr:    DefaultCronScheduleFor(JobKeySafeKeepBackup),
-			Enabled:     false,
-			TimeoutSec:  DefaultCronTimeoutFor(JobKeySafeKeepBackup),
-			ConfigJSON:  `{"api_base_url":"","targets":"","path":"navbox-backups","mode":"sync","rename":"","skip_dedup":false,"skip_tls_verify":false}`,
-			LastStatus:  "never",
-		},
+		defaultSafeKeepCronJob(now),
 		{
 			Base:        model.Base{ID: uuid.New(), CreatedAt: now, UpdatedAt: now},
 			JobKey:      JobKeyCleanupAuditLogs,

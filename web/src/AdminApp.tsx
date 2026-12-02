@@ -135,6 +135,7 @@ export function AdminApp({ onNavigate }: { onNavigate?: (path: string) => void }
   const [exportMode, setExportMode] = useState<ExportMode>('all');
   const [exportSiteIds, setExportSiteIds] = useState<string[]>([]);
   const [exportTagIds, setExportTagIds] = useState<string[]>([]);
+  const [exportIncludeSafeKeep, setExportIncludeSafeKeep] = useState(true);
   const [siteDraft, setSiteDraft] = useState<SiteSaveReq>(emptySiteForm);
   const [editingSiteId, setEditingSiteId] = useState('');
   const [sitePanelOpen, setSitePanelOpen] = useState(false);
@@ -900,13 +901,18 @@ export function AdminApp({ onNavigate }: { onNavigate?: (path: string) => void }
     }
   }
 
+  function selectExportMode(mode: ExportMode) {
+    setExportMode(mode);
+    setExportIncludeSafeKeep(mode === 'all');
+  }
+
   async function downloadExport(mode: ExportMode) {
     const req =
       mode === 'sites'
-        ? { site_ids: exportSiteIds }
+        ? { site_ids: exportSiteIds, include_safekeep: exportIncludeSafeKeep }
         : mode === 'tags'
-          ? { tag_ids: exportTagIds }
-          : {};
+          ? { tag_ids: exportTagIds, include_safekeep: exportIncludeSafeKeep }
+          : { include_safekeep: exportIncludeSafeKeep };
     if (mode === 'sites' && exportSiteIds.length === 0) {
       setNotice(t('chooseSites'));
       return;
@@ -1702,21 +1708,21 @@ export function AdminApp({ onNavigate }: { onNavigate?: (path: string) => void }
                 <button
                   className={exportMode === 'all' ? 'active' : undefined}
                   type="button"
-                  onClick={() => setExportMode('all')}
+                  onClick={() => selectExportMode('all')}
                 >
                   {t('exportScopeAll')}
                 </button>
                 <button
                   className={exportMode === 'sites' ? 'active' : undefined}
                   type="button"
-                  onClick={() => setExportMode('sites')}
+                  onClick={() => selectExportMode('sites')}
                 >
                   {t('exportScopeSites')}
                 </button>
                 <button
                   className={exportMode === 'tags' ? 'active' : undefined}
                   type="button"
-                  onClick={() => setExportMode('tags')}
+                  onClick={() => selectExportMode('tags')}
                 >
                   {t('exportScopeTags')}
                 </button>
@@ -1783,6 +1789,18 @@ export function AdminApp({ onNavigate }: { onNavigate?: (path: string) => void }
                 </div>
               )}
 
+              <label className="export-option export-option-wrap">
+                <input
+                  type="checkbox"
+                  checked={exportIncludeSafeKeep}
+                  onChange={(event) => setExportIncludeSafeKeep(event.target.checked)}
+                />
+                <span className="export-option-main">
+                  <strong>{t('exportIncludeSafeKeep')}</strong>
+                  <span>{t('exportIncludeSafeKeepHint')}</span>
+                </span>
+              </label>
+
               <button className="primary-button" type="button" onClick={() => downloadExport(exportMode)}>
                 <Download size={17} aria-hidden="true" />
                 {t('exportNow')}
@@ -1810,6 +1828,12 @@ export function AdminApp({ onNavigate }: { onNavigate?: (path: string) => void }
                   tags: importReport.skipped.tags,
                   icons: importReport.skipped.icons
                 })}</span>
+                {(importReport.imported.safekeep ?? 0) > 0 && (
+                  <span>{t('importSafeKeepImported')}</span>
+                )}
+                {(importReport.skipped.safekeep ?? 0) > 0 && (
+                  <span>{t('importSafeKeepSkipped')}</span>
+                )}
                 {importReport.conflicts.slice(0, 5).map((conflict, index) => (
                   <span key={`${conflict.type}-${conflict.id}-${index}`}>{conflict.type}: {conflict.reason}</span>
                 ))}

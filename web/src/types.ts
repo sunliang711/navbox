@@ -167,6 +167,7 @@ export type ImportCount = {
   tags: number;
   icons: number;
   relations: number;
+  safekeep?: number;
 };
 
 export type ImportConflict = {

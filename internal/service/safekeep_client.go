@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"navbox/internal/dto"
+	"navbox/internal/model"
 )
 
 // SafeKeepBackupConfig 定义 safekeep_backup 定时任务的持久化与 DTO 配置。
@@ -162,6 +163,134 @@ func RevealSafeKeepBackupAPIKey(cipher SecretCipher, raw string) (string, error)
 		return "", fmt.Errorf("decrypt safekeep api_key: %w", err)
 	}
 	return apiKey, nil
+}
+
+// HasSafeKeepBackupConfig 判断 SafeKeep 备份任务是否包含自定义或有效配置。
+func HasSafeKeepBackupConfig(job *model.CronJob) bool {
+	if job == nil {
+		return false
+	}
+	if job.Enabled {
+		return true
+	}
+	if expr := strings.TrimSpace(job.CronExpr); expr != "" && expr != DefaultCronScheduleFor(JobKeySafeKeepBackup) {
+		return true
+	}
+	if job.TimeoutSec > 0 && job.TimeoutSec != DefaultCronTimeoutFor(JobKeySafeKeepBackup) {
+		return true
+	}
+	cfg := ParseSafeKeepBackupConfig(job.ConfigJSON)
+	return strings.TrimSpace(cfg.APIBaseURL) != "" ||
+		strings.TrimSpace(cfg.APIKeyEncrypted) != "" ||
+		strings.TrimSpace(cfg.APIKey) != "" ||
+		strings.TrimSpace(cfg.Targets) != "" ||
+		strings.TrimSpace(cfg.Path) != "navbox-backups" ||
+		strings.TrimSpace(cfg.Mode) != "sync" ||
+		strings.TrimSpace(cfg.Rename) != "" ||
+		cfg.SkipDedup ||
+		cfg.SkipTLSVerify
+}
+
+// ExportSafeKeepBackupConfig 将数据库中的 SafeKeep 任务配置转为可迁移的导出结构（含解密后的 API Key）。
+func ExportSafeKeepBackupConfig(cipher SecretCipher, job *model.CronJob) (*dto.ArchiveSafeKeepConfig, error) {
+	if !HasSafeKeepBackupConfig(job) {
+		return nil, nil
+	}
+	cfg := ParseSafeKeepBackupConfig(job.ConfigJSON)
+	apiKey := strings.TrimSpace(cfg.APIKey)
+	if cfg.APIKeyEncrypted != "" {
+		revealed, err := RevealSafeKeepBackupAPIKey(cipher, job.ConfigJSON)
+		if err != nil {
+			return nil, err
+		}
+		apiKey = revealed
+	}
+	cronExpr := strings.TrimSpace(job.CronExpr)
+	if cronExpr == "" {
+		cronExpr = DefaultCronScheduleFor(JobKeySafeKeepBackup)
+	}
+	timeoutSec := job.TimeoutSec
+	if timeoutSec <= 0 {
+		timeoutSec = DefaultCronTimeoutFor(JobKeySafeKeepBackup)
+	}
+	return &dto.ArchiveSafeKeepConfig{
+		CronExpr:      cronExpr,
+		Enabled:       job.Enabled,
+		TimeoutSec:    timeoutSec,
+		APIBaseURL:    cfg.APIBaseURL,
+		APIKey:        apiKey,
+		Targets:       cfg.Targets,
+		Path:          cfg.Path,
+		Mode:          cfg.Mode,
+		Rename:        cfg.Rename,
+		SkipDedup:     cfg.SkipDedup,
+		SkipTLSVerify: cfg.SkipTLSVerify,
+	}, nil
+}
+
+// BuildImportedSafeKeepJob 校验导入的 SafeKeep 配置并加密 API Key，构造持久化 CronJob 模型。
+func BuildImportedSafeKeepJob(cipher SecretCipher, incoming dto.ArchiveSafeKeepConfig) (*model.CronJob, error) {
+	cronExpr := strings.TrimSpace(incoming.CronExpr)
+	if cronExpr == "" {
+		cronExpr = DefaultCronScheduleFor(JobKeySafeKeepBackup)
+	}
+	if _, err := PreviewCron(cronExpr, 1); err != nil {
+		return nil, err
+	}
+
+	timeoutSec := incoming.TimeoutSec
+	if timeoutSec <= 0 {
+		timeoutSec = DefaultCronTimeoutFor(JobKeySafeKeepBackup)
+	}
+	if timeoutSec < 1 || timeoutSec > 86400 {
+		return nil, newValidationError("timeout_sec 必须在 1 到 86400 秒之间")
+	}
+
+	apiKey := strings.TrimSpace(incoming.APIKey)
+	if isMaskedSecretPlaceholder(apiKey) {
+		return nil, newValidationError("SafeKeep API Key 不能为脱敏占位符")
+	}
+
+	rawJSON, err := json.Marshal(struct {
+		APIBaseURL    string `json:"api_base_url"`
+		APIKey        string `json:"api_key"`
+		Targets       string `json:"targets"`
+		Path          string `json:"path"`
+		Mode          string `json:"mode"`
+		Rename        string `json:"rename"`
+		SkipDedup     bool   `json:"skip_dedup"`
+		SkipTLSVerify bool   `json:"skip_tls_verify"`
+	}{
+		APIBaseURL:    incoming.APIBaseURL,
+		APIKey:        apiKey,
+		Targets:       incoming.Targets,
+		Path:          incoming.Path,
+		Mode:          incoming.Mode,
+		Rename:        incoming.Rename,
+		SkipDedup:     incoming.SkipDedup,
+		SkipTLSVerify: incoming.SkipTLSVerify,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal imported safekeep config: %w", err)
+	}
+
+	cfgStr, err := MergeSafeKeepBackupConfig(cipher, "", rawJSON)
+	if err != nil {
+		return nil, err
+	}
+	if incoming.Enabled {
+		parsed := ParseSafeKeepBackupConfig(cfgStr)
+		if strings.TrimSpace(parsed.APIBaseURL) == "" || parsed.APIKeyEncrypted == "" {
+			return nil, newValidationError("启用 SafeKeep 备份任务前请先配置 SafeKeep API 地址和 API Key")
+		}
+	}
+
+	job := defaultSafeKeepCronJob(time.Now().UTC())
+	job.CronExpr = cronExpr
+	job.Enabled = incoming.Enabled
+	job.TimeoutSec = timeoutSec
+	job.ConfigJSON = cfgStr
+	return &job, nil
 }
 
 func normalizeSafeKeepBaseURL(raw string) (string, error) {

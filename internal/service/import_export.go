@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,12 +39,21 @@ type ImportExportService interface {
 }
 
 type importExportService struct {
-	repo  repo.ImportExportRepo
-	store *storage.IconStore
+	repo       repo.ImportExportRepo
+	store      *storage.IconStore
+	cipher     SecretCipher
+	mu         sync.RWMutex
+	reloadCron func(context.Context) error
 }
 
-func NewImportExportService(repo repo.ImportExportRepo, store *storage.IconStore) ImportExportService {
-	return &importExportService{repo: repo, store: store}
+func NewImportExportService(repo repo.ImportExportRepo, store *storage.IconStore, cipher SecretCipher) ImportExportService {
+	return &importExportService{repo: repo, store: store, cipher: cipher}
+}
+
+func (s *importExportService) SetCronReloader(fn func(context.Context) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reloadCron = fn
 }
 
 func (s *importExportService) Export(ctx context.Context, req dto.ExportReq) (*dto.ExportArchiveResp, error) {
@@ -72,14 +82,32 @@ func (s *importExportService) Export(ctx context.Context, req dto.ExportReq) (*d
 		return nil, err
 	}
 
-	content, err := s.buildArchive(data, icons)
+	includeSafeKeep := len(siteIDs) == 0 && len(tagIDs) == 0
+	if req.IncludeSafeKeep != nil {
+		includeSafeKeep = *req.IncludeSafeKeep
+	}
+
+	var safeKeepCfg *dto.ArchiveSafeKeepConfig
+	if includeSafeKeep {
+		safeKeepJob, err := s.repo.LoadSafeKeepJob(ctx)
+		if err != nil {
+			return nil, err
+		}
+		safeKeepCfg, err = ExportSafeKeepBackupConfig(s.cipher, safeKeepJob)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	content, err := s.buildArchive(data, icons, safeKeepCfg)
 	if err != nil {
 		return nil, err
 	}
 
 	return &dto.ExportArchiveResp{
-		FileName: "navbox-export-" + time.Now().UTC().Format("20060102150405") + ".zip",
-		Content:  content,
+		FileName:         "navbox-export-" + time.Now().UTC().Format("20060102150405") + ".zip",
+		Content:          content,
+		IncludedSafeKeep: safeKeepCfg != nil,
 	}, nil
 }
 
@@ -109,17 +137,26 @@ func (s *importExportService) Import(ctx context.Context, file multipart.File) (
 		removeFiles(writtenFiles)
 		return nil, err
 	}
+	if batch.SafeKeepJob != nil {
+		s.mu.RLock()
+		reloader := s.reloadCron
+		s.mu.RUnlock()
+		if reloader != nil {
+			_ = reloader(ctx)
+		}
+	}
 
 	return &report, nil
 }
 
-func (s *importExportService) buildArchive(data repo.ExportData, icons []model.Icon) ([]byte, error) {
+func (s *importExportService) buildArchive(data repo.ExportData, icons []model.Icon, safeKeepCfg *dto.ArchiveSafeKeepConfig) ([]byte, error) {
 	archive := dto.NavboxArchive{
 		Version:    archiveVersion,
 		ExportedAt: time.Now().UTC(),
 		Sites:      mapArchiveSites(data.Sites, data.SiteTags),
 		Tags:       mapArchiveTags(data.Tags),
 		Icons:      mapArchiveIcons(icons),
+		SafeKeep:   safeKeepCfg,
 	}
 
 	jsonContent, err := json.MarshalIndent(archive, "", "  ")
@@ -228,6 +265,13 @@ func (s *importExportService) buildImportBatch(ctx context.Context, archive dto.
 	if err != nil {
 		return repo.ImportBatch{}, nil, dto.ImportReportResp{}, err
 	}
+	var importedSafeKeepJob *model.CronJob
+	if archive.SafeKeep != nil {
+		importedSafeKeepJob, err = BuildImportedSafeKeepJob(s.cipher, *archive.SafeKeep)
+		if err != nil {
+			return repo.ImportBatch{}, nil, dto.ImportReportResp{}, err
+		}
+	}
 
 	existing, err := s.repo.LoadImportExistingData(ctx, repo.ImportLookupKeys{
 		SiteIDs:    siteIDs,
@@ -318,6 +362,20 @@ func (s *importExportService) buildImportBatch(ctx context.Context, archive dto.
 			CreatedAt: time.Now().UTC(),
 		})
 		report.Imported.Relations++
+	}
+
+	if importedSafeKeepJob != nil && HasSafeKeepBackupConfig(importedSafeKeepJob) {
+		existingSafeKeep, err := s.repo.LoadSafeKeepJob(ctx)
+		if err != nil {
+			return repo.ImportBatch{}, nil, dto.ImportReportResp{}, err
+		}
+		if HasSafeKeepBackupConfig(existingSafeKeep) {
+			report.Skipped.SafeKeep = 1
+			addImportConflict(&report, "safekeep", JobKeySafeKeepBackup, existingSafeKeep.Name, "SafeKeep 配置已存在")
+		} else {
+			batch.SafeKeepJob = importedSafeKeepJob
+			report.Imported.SafeKeep = 1
+		}
 	}
 
 	return batch, filesToWrite, report, nil
