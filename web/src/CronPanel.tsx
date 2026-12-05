@@ -15,17 +15,20 @@ import {
 } from 'lucide-react';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import {
+  getCronTimezone,
   listCronJobs,
   listCronRuns,
   previewCronSchedule,
   revealCronSecrets,
   runCronJob,
   testSafeKeepConnection,
-  updateCronJob
+  updateCronJob,
+  updateCronTimezone
 } from './api';
 import { copyToClipboard, describeCron, formatDateTime, formatDuration } from './cronUtils';
 import { type TranslationKey, usePreferences } from './preferences';
-import type { CronJob, CronJobRun, SafeKeepUpstream } from './types';
+import { TimezoneSelect } from './TimezoneSelect';
+import type { CronJob, CronJobRun, CronTimezone, SafeKeepUpstream } from './types';
 
 type PresetOption = {
   labelKey: TranslationKey;
@@ -136,6 +139,9 @@ export function CronPanel({
   const { t, language } = usePreferences();
   const [loading, setLoading] = useState(true);
   const [jobs, setJobs] = useState<CronJob[]>([]);
+  const [timezone, setTimezone] = useState<CronTimezone | null>(null);
+  const [timezoneDraft, setTimezoneDraft] = useState('');
+  const [savingTimezone, setSavingTimezone] = useState(false);
   const [runningId, setRunningId] = useState('');
   const [togglingId, setTogglingId] = useState('');
 
@@ -156,6 +162,10 @@ export function CronPanel({
   const [testResultMsg, setTestResultMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [remoteUpstreams, setRemoteUpstreams] = useState<SafeKeepUpstream[]>([]);
   const previewSeq = useRef(0);
+
+  useEffect(() => {
+    if (readOnly && timezone) setTimezoneDraft(timezone.timezone);
+  }, [readOnly, timezone?.timezone]);
 
   useEffect(() => {
     if (!readOnly) return;
@@ -181,8 +191,10 @@ export function CronPanel({
 
   const loadJobs = async () => {
     try {
-      const res = await listCronJobs();
+      const [res, zone] = await Promise.all([listCronJobs(), getCronTimezone()]);
       setJobs(res.items || []);
+      setTimezone(zone);
+      setTimezoneDraft((current) => !current || current === timezone?.timezone ? zone.timezone : current);
     } catch (error) {
       if (!onUnauthorized(error)) {
         const message = error instanceof Error ? error.message : String(error);
@@ -192,6 +204,26 @@ export function CronPanel({
       setLoading(false);
     }
   };
+
+  const saveTimezone = async () => {
+    if (readOnly || savingTimezone || !timezoneDraft) return;
+    setSavingTimezone(true);
+    try {
+      const zone = await updateCronTimezone(timezoneDraft);
+      setTimezone(zone);
+      setTimezoneDraft(zone.timezone);
+      await loadJobs();
+      onNotice(t('cronTimezoneSaved'));
+    } catch (error) {
+      if (!onUnauthorized(error)) {
+        onNotice(t('cronTimezoneSaveFailed', { error: error instanceof Error ? error.message : String(error) }));
+      }
+    } finally {
+      setSavingTimezone(false);
+    }
+  };
+
+  const formatCronTime = (iso?: string) => formatDateTime(iso, language, timezone?.timezone, timezone?.utc_offset_seconds);
 
   useEffect(() => {
     void loadJobs();
@@ -276,8 +308,11 @@ export function CronPanel({
         }
       }
     }, 200);
-    return () => window.clearTimeout(timer);
-  }, [editing?.id, cronExpr]);
+    return () => {
+      window.clearTimeout(timer);
+      previewSeq.current++;
+    };
+  }, [editing?.id, cronExpr, timezone?.timezone]);
 
   const handlePresetChange = (value: string) => {
     setPreset(value);
@@ -527,6 +562,24 @@ export function CronPanel({
         </button>
       </div>
 
+      {timezone && (
+        <div className="cron-timezone-settings">
+          <TimezoneSelect
+            value={timezoneDraft}
+            onChange={setTimezoneDraft}
+            disabled={readOnly || savingTimezone}
+            serverOffsetSeconds={timezone.server_utc_offset_seconds}
+          />
+          {!readOnly && (
+            <button type="button" className="primary-button" onClick={() => void saveTimezone()} disabled={savingTimezone || timezoneDraft === timezone.timezone}>
+              {savingTimezone ? <Loader2 size={15} className="spin" aria-hidden="true" /> : <Save size={15} aria-hidden="true" />}
+              {t('cronSave')}
+            </button>
+          )}
+          <p className="cron-timezone-hint">{t('cronTimezoneHint')}</p>
+        </div>
+      )}
+
       {loading ? (
         <div className="admin-state">
           <span>{t('cronLoading')}</span>
@@ -568,7 +621,7 @@ export function CronPanel({
                         </div>
                       </td>
                       <td className="nowrap-cell">
-                        {nextTime ? formatDateTime(nextTime, language) : <span className="muted-dash">—</span>}
+                        {nextTime ? formatCronTime(nextTime) : <span className="muted-dash">—</span>}
                       </td>
                       <td>
                         {!job.last_run_at ? (
@@ -577,7 +630,7 @@ export function CronPanel({
                           <div className="cron-last-run">
                             <div className="cron-last-run-top">
                               <JobStatusPill status={job.last_status} />
-                              <span>{formatDateTime(job.last_run_at, language)}</span>
+                              <span>{formatCronTime(job.last_run_at)}</span>
                             </div>
                             {job.last_summary && (
                               <span className="cron-summary" title={job.last_summary}>
@@ -645,7 +698,7 @@ export function CronPanel({
                   </div>
                   <p className="mobile-card-description">{jobDesc(job)}</p>
                   <div className="mobile-card-meta">
-                    {nextTime && <span className="status-pill">{t('cronColNextRun')}: {formatDateTime(nextTime, language)}</span>}
+                    {nextTime && <span className="status-pill">{t('cronColNextRun')}: {formatCronTime(nextTime)}</span>}
                     {job.last_run_at && <JobStatusPill status={job.last_status} />}
                   </div>
                   {job.last_summary && <p className="mobile-card-description">{job.last_summary}</p>}
@@ -729,7 +782,7 @@ export function CronPanel({
                     {previewRaw.length > 0 ? (
                       previewRaw.map((rawTime) => (
                         <div key={rawTime} className="cron-preview-item">
-                          {formatDateTime(rawTime, language)}
+                          {formatCronTime(rawTime)}
                         </div>
                       ))
                     ) : (
@@ -1012,7 +1065,7 @@ export function CronPanel({
                     <article className="cron-run-item" key={run.id}>
                       <div className="cron-run-meta">
                         <JobStatusPill status={run.status} />
-                        <strong>{formatDateTime(run.started_at, language)}</strong>
+                        <strong>{formatCronTime(run.started_at)}</strong>
                         <span>
                           {run.trigger_type === 'manual'
                             ? t('cronTriggerManual', { by: run.triggered_by })

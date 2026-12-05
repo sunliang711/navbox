@@ -123,7 +123,7 @@ export function describeCron(expr: string, lang: LanguageMode): string | null {
   return null;
 }
 
-export function formatDateTime(iso?: string, lang: LanguageMode = 'zh'): string {
+export function formatDateTime(iso?: string, lang: LanguageMode = 'zh', timeZone?: string, serverOffsetSeconds = 0): string {
   if (!iso) {
     return '—';
   }
@@ -131,7 +131,21 @@ export function formatDateTime(iso?: string, lang: LanguageMode = 'zh'): string 
   if (Number.isNaN(d.getTime())) {
     return iso;
   }
-  return d.toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN', { hour12: false });
+  const locale = lang === 'en' ? 'en-US' : 'zh-CN';
+  const sourceOffset = /([+-])(\d{2}):(\d{2})$/.exec(iso);
+  const offsetSeconds = sourceOffset
+    ? (Number(sourceOffset[2]) * 3600 + Number(sourceOffset[3]) * 60) * (sourceOffset[1] === '-' ? -1 : 1)
+    : serverOffsetSeconds;
+  if (timeZone === 'Local') {
+    // 预览时间携带触发当天的偏移，跨夏令时也按服务器当地时间显示。
+    return new Date(d.getTime() + offsetSeconds * 1000).toLocaleString(locale, { hour12: false, timeZone: 'UTC' });
+  }
+  try {
+    return d.toLocaleString(locale, { hour12: false, timeZone });
+  } catch {
+    // 浏览器时区库较旧时仍能显示服务端返回的时间。
+    return new Date(d.getTime() + offsetSeconds * 1000).toLocaleString(locale, { hour12: false, timeZone: 'UTC' });
+  }
 }
 
 export function formatDuration(startedAt: string, finishedAt?: string): string {

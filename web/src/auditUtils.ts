@@ -378,6 +378,10 @@ export function formatAuditResource(
       };
     }
     case 'cron.update': {
+      const timezone = asStr(detail.timezone);
+      if (timezone) {
+        return { typeLabel, target: t('cronTimezone'), summary: timezone === 'Local' ? t('cronTimezoneServer') : timezone };
+      }
       const jobKey = asStr(detail.job_key);
       const cronExpr = asStr(detail.cron_expr);
       const enabled = asBool(detail.enabled);
@@ -531,6 +535,10 @@ export function formatAuditDetailParams(
     const expr = asStr(detail.cron_expr);
     const desc = describeCron(expr, lang);
     pushIf('cron_expr', isEn ? 'Schedule' : '执行周期', desc ? `${desc} (${expr})` : expr);
+  }
+  if (detail.timezone !== undefined) {
+    const timezone = asStr(detail.timezone);
+    pushIf('timezone', t('cronTimezone'), timezone === 'Local' ? t('cronTimezoneServer') : timezone);
   }
   if (detail.timeout_sec !== undefined) {
     const sec = asNum(detail.timeout_sec);

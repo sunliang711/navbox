@@ -201,6 +201,12 @@ export type CronJob = {
   updated_at: string;
 };
 
+export type CronTimezone = {
+  timezone: string;
+  utc_offset_seconds: number;
+  server_utc_offset_seconds: number;
+};
+
 export type CronJobRun = {
   id: string;
   job_id: string;

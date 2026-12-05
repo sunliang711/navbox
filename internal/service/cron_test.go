@@ -27,6 +27,21 @@ type memCronRepo struct {
 	mu   sync.Mutex
 	jobs map[uuid.UUID]model.CronJob
 	runs map[uuid.UUID][]model.CronJobRun
+
+	timezone string
+}
+
+func (m *memCronRepo) GetTimezone(_ context.Context) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.timezone, nil
+}
+
+func (m *memCronRepo) SetTimezone(_ context.Context, timezone string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.timezone = timezone
+	return nil
 }
 
 func newMemCronRepo() *memCronRepo {

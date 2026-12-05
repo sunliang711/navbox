@@ -14,6 +14,8 @@ import (
 )
 
 type CronRepo interface {
+	GetTimezone(ctx context.Context) (string, error)
+	SetTimezone(ctx context.Context, timezone string) error
 	SeedDefaultJobs(ctx context.Context, jobs []model.CronJob) error
 	ListJobs(ctx context.Context) ([]model.CronJob, error)
 	GetJobByID(ctx context.Context, id uuid.UUID) (*model.CronJob, error)
@@ -33,6 +35,30 @@ type cronRepo struct {
 
 func NewCronRepo(db *gorm.DB) CronRepo {
 	return &cronRepo{db: db}
+}
+
+const cronTimezoneSettingKey = "cron.timezone"
+
+func (r *cronRepo) GetTimezone(ctx context.Context) (string, error) {
+	setting, err := NewSystemSettingRepo(r.db).Get(ctx, cronTimezoneSettingKey)
+	if err != nil {
+		return "", err
+	}
+	if setting == nil {
+		return "", nil
+	}
+	return setting.ValueText, nil
+}
+
+func (r *cronRepo) SetTimezone(ctx context.Context, timezone string) error {
+	setting := model.SystemSetting{Key: cronTimezoneSettingKey, ValueText: timezone, UpdatedAt: time.Now().UTC()}
+	if err := r.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "key"}},
+		DoUpdates: clause.AssignmentColumns([]string{"value_text", "updated_at"}),
+	}).Create(&setting).Error; err != nil {
+		return fmt.Errorf("save cron timezone: %w", err)
+	}
+	return nil
 }
 
 func (r *cronRepo) SeedDefaultJobs(ctx context.Context, jobs []model.CronJob) error {

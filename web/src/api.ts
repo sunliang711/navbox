@@ -8,6 +8,7 @@ import type {
   BatchTagAction,
   CronJob,
   CronJobRun,
+  CronTimezone,
   ExportFile,
   IconListQuery,
   IconListResp,
@@ -286,6 +287,14 @@ export async function importConfig(file: File): Promise<ImportReport> {
 
 export function listCronJobs(): Promise<{ items: CronJob[] }> {
   return request<{ items: CronJob[] }>('/api/v1/admin/cron-jobs');
+}
+
+export function getCronTimezone(): Promise<CronTimezone> {
+  return request<CronTimezone>('/api/v1/admin/cron-jobs/timezone');
+}
+
+export function updateCronTimezone(timezone: string): Promise<CronTimezone> {
+  return jsonRequest<CronTimezone>('/api/v1/admin/cron-jobs/timezone', 'PUT', { timezone });
 }
 
 export function previewCronSchedule(schedule: string): Promise<{ next_runs: string[] }> {

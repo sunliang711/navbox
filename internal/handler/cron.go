@@ -30,6 +30,8 @@ func NewCronHandler(cronSvc service.CronService, auditSvc service.AuditService, 
 
 func (h *CronHandler) RegisterAdminRoutes(rg *gin.RouterGroup) {
 	rg.GET("/cron-jobs", h.ListJobs)
+	rg.GET("/cron-jobs/timezone", h.GetTimezone)
+	rg.PUT("/cron-jobs/timezone", h.UpdateTimezone)
 	rg.POST("/cron-jobs/preview", h.PreviewSchedule)
 	rg.PUT("/cron-jobs/:id", h.UpdateJob)
 	rg.POST("/cron-jobs/:id/run", h.RunJob)
@@ -58,12 +60,38 @@ func (h *CronHandler) PreviewSchedule(c *gin.Context) {
 	if expr == "" {
 		expr = strings.TrimSpace(req.CronExpr)
 	}
-	times, err := service.PreviewCron(expr, 5)
+	times, err := h.service.PreviewSchedule(c.Request.Context(), expr, 5)
 	if err != nil {
 		writeServiceError(c, err)
 		return
 	}
 	response.OK(c, dto.PreviewCronResp{NextRuns: times})
+}
+
+func (h *CronHandler) GetTimezone(c *gin.Context) {
+	timezone, err := h.service.GetTimezone(c.Request.Context())
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	response.OK(c, timezone)
+}
+
+func (h *CronHandler) UpdateTimezone(c *gin.Context) {
+	var req dto.UpdateCronTimezoneReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, response.CodeBadRequest, "请选择有效的定时任务时区")
+		return
+	}
+	timezone, err := h.service.UpdateTimezone(c.Request.Context(), req.Timezone)
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	recordAdminAudit(c, h.auditSvc, "cron.update", "cron_job", "timezone", service.AuditStatusSuccess, map[string]any{
+		"timezone": timezone.Timezone,
+	})
+	response.OK(c, timezone)
 }
 
 func (h *CronHandler) UpdateJob(c *gin.Context) {

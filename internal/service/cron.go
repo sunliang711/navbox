@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	_ "time/tzdata" // 内嵌时区数据，确保精简容器也支持完整时区列表。
 
 	"github.com/google/uuid"
 	"github.com/robfig/cron/v3"
@@ -63,10 +64,32 @@ func PreviewCron(expr string, count int) ([]time.Time, error) {
 	if expr == "" {
 		return nil, newValidationError("cron 表达式不能为空")
 	}
-	sched, err := cronParser.Parse(expr)
+	sched, err := parseCronSchedule(expr, "")
 	if err != nil {
 		return nil, newValidationError(fmt.Sprintf("cron 表达式无效：%v", err))
 	}
+	return previewCronSchedule(sched, count, time.Local), nil
+}
+
+func parseCronSchedule(expr, timezone string) (cron.Schedule, error) {
+	expr = strings.TrimSpace(expr)
+	// 防止解析器在只有时区前缀、没有表达式时发生切片越界。
+	if strings.HasPrefix(expr, "TZ=") || strings.HasPrefix(expr, "CRON_TZ=") {
+		_, rest, ok := strings.Cut(expr, " ")
+		if !ok || strings.TrimSpace(rest) == "" {
+			return nil, newValidationError("cron 表达式不能为空")
+		}
+		if timezone != "" {
+			expr = strings.TrimSpace(rest)
+		}
+	}
+	if timezone != "" {
+		expr = "CRON_TZ=" + timezone + " " + expr
+	}
+	return cronParser.Parse(expr)
+}
+
+func previewCronSchedule(sched cron.Schedule, count int, location *time.Location) []time.Time {
 	if count <= 0 {
 		count = 5
 	}
@@ -77,9 +100,9 @@ func PreviewCron(expr string, count int) ([]time.Time, error) {
 		if at.IsZero() {
 			break
 		}
-		out = append(out, at)
+		out = append(out, at.In(location))
 	}
-	return out, nil
+	return out
 }
 
 // NormalizeCronJobConfig 校验并规范化非 SafeKeep 内置任务的配置 JSON。
@@ -116,6 +139,9 @@ func NormalizeCronJobConfig(jobKey string, incoming json.RawMessage) (string, er
 }
 
 type CronService interface {
+	GetTimezone(ctx context.Context) (dto.CronTimezoneResp, error)
+	UpdateTimezone(ctx context.Context, timezone string) (dto.CronTimezoneResp, error)
+	PreviewSchedule(ctx context.Context, expr string, count int) ([]time.Time, error)
 	ListJobs(ctx context.Context) ([]dto.CronJobResp, error)
 	UpdateJob(ctx context.Context, id string, req dto.UpdateCronJobReq) (dto.CronJobResp, error)
 	RunNow(ctx context.Context, id string, actorName string) (dto.CronJobRunResp, error)
@@ -147,6 +173,8 @@ type cronService struct {
 	importExportSvc ImportExportService
 	cipher          SecretCipher
 	safeKeepClient  *SafeKeepClient
+
+	timezoneMu sync.Mutex
 
 	mu        sync.Mutex
 	c         *cron.Cron
@@ -271,13 +299,18 @@ func (s *cronService) stop() {
 }
 
 func (s *cronService) ReloadAll(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	jobs, err := s.cronRepo.ListJobs(ctx)
 	if err != nil {
 		return err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	timezone, err := s.GetTimezone(ctx)
+	if err != nil {
+		return err
+	}
 
 	if s.c == nil {
 		return nil
@@ -293,13 +326,14 @@ func (s *cronService) ReloadAll(ctx context.Context) error {
 			continue
 		}
 		j := job
-		entryID, err := s.c.AddFunc(j.CronExpr, func() {
-			s.executeJob(s.appCtx, j.ID, "schedule", "scheduler")
-		})
+		schedule, err := parseCronSchedule(j.CronExpr, timezone.Timezone)
 		if err != nil {
 			s.logger.Error().Err(err).Str("job_key", j.JobKey).Str("cron_expr", j.CronExpr).Msg("Register cron job failed")
 			continue
 		}
+		entryID := s.c.Schedule(schedule, cron.FuncJob(func() {
+			s.executeJob(s.appCtx, j.ID, "schedule", "scheduler")
+		}))
 		s.entryIDs[j.ID] = entryID
 		entry := s.c.Entry(entryID)
 		if !entry.Next.IsZero() {
@@ -311,13 +345,17 @@ func (s *cronService) ReloadAll(ctx context.Context) error {
 }
 
 func (s *cronService) ListJobs(ctx context.Context) ([]dto.CronJobResp, error) {
+	timezone, err := s.GetTimezone(ctx)
+	if err != nil {
+		return nil, err
+	}
 	jobs, err := s.cronRepo.ListJobs(ctx)
 	if err != nil {
 		return nil, err
 	}
 	items := make([]dto.CronJobResp, 0, len(jobs))
 	for _, job := range jobs {
-		items = append(items, mapCronJobResp(job))
+		items = append(items, mapCronJobResp(job, timezone.Timezone))
 	}
 	return items, nil
 }
@@ -393,7 +431,11 @@ func (s *cronService) UpdateJob(ctx context.Context, rawID string, req dto.Updat
 	if fresh == nil {
 		return dto.CronJobResp{}, ErrNotFound
 	}
-	return mapCronJobResp(*fresh), nil
+	timezone, err := s.GetTimezone(ctx)
+	if err != nil {
+		return dto.CronJobResp{}, err
+	}
+	return mapCronJobResp(*fresh, timezone.Timezone), nil
 }
 
 func (s *cronService) RunNow(ctx context.Context, rawID string, actorName string) (dto.CronJobRunResp, error) {
@@ -411,9 +453,13 @@ func (s *cronService) RunNow(ctx context.Context, rawID string, actorName string
 	if strings.TrimSpace(actorName) == "" {
 		actorName = AuditActorAdmin
 	}
+	timezone, err := s.GetTimezone(ctx)
+	if err != nil {
+		return dto.CronJobRunResp{}, err
+	}
 
 	run := s.executeJob(s.appCtx, job.ID, "manual", actorName)
-	return mapCronJobRunResp(*run), nil
+	return mapCronJobRunResp(*run, timezone.Timezone), nil
 }
 
 func (s *cronService) ListRuns(ctx context.Context, rawID string, limit int) ([]dto.CronJobRunResp, error) {
@@ -432,9 +478,13 @@ func (s *cronService) ListRuns(ctx context.Context, rawID string, limit int) ([]
 	if err != nil {
 		return nil, err
 	}
+	timezone, err := s.GetTimezone(ctx)
+	if err != nil {
+		return nil, err
+	}
 	items := make([]dto.CronJobRunResp, 0, len(runs))
 	for _, run := range runs {
-		items = append(items, mapCronJobRunResp(run))
+		items = append(items, mapCronJobRunResp(run, timezone.Timezone))
 	}
 	return items, nil
 }
@@ -754,19 +804,24 @@ func (s *cronService) runSafeKeepBackup(ctx context.Context, rawCfg string) (int
 	), nil
 }
 
-func mapCronJobResp(job model.CronJob) dto.CronJobResp {
+func mapCronJobResp(job model.CronJob, timezone string) dto.CronJobResp {
 	timeoutSec := job.TimeoutSec
 	if timeoutSec <= 0 {
 		timeoutSec = DefaultCronTimeoutFor(job.JobKey)
 	}
-	nextRuns, err := PreviewCron(job.CronExpr, 5)
-	if err != nil {
-		nextRuns = []time.Time{}
+	schedule, err := parseCronSchedule(job.CronExpr, timezone)
+	nextRuns := []time.Time{}
+	if err == nil {
+		if location, err := time.LoadLocation(timezone); err == nil {
+			nextRuns = previewCronSchedule(schedule, 5, location)
+		}
 	}
 	cfgJSON := job.ConfigJSON
 	if job.JobKey == JobKeySafeKeepBackup {
 		cfgJSON = SanitizeSafeKeepBackupConfigJSON(cfgJSON)
 	}
+	lastRunAt := cronTimeInTimezone(job.LastRunAt, timezone)
+	nextRunAt := cronTimeInTimezone(job.NextRunAt, timezone)
 	return dto.CronJobResp{
 		ID:              job.ID.String(),
 		JobKey:          job.JobKey,
@@ -777,17 +832,17 @@ func mapCronJobResp(job model.CronJob) dto.CronJobResp {
 		Enabled:         job.Enabled,
 		TimeoutSec:      timeoutSec,
 		ConfigJSON:      cfgJSON,
-		LastRunAt:       job.LastRunAt,
+		LastRunAt:       lastRunAt,
 		LastStatus:      job.LastStatus,
 		LastDurationMs:  job.LastDurationMs,
 		LastSummary:     job.LastSummary,
-		NextRunAt:       job.NextRunAt,
+		NextRunAt:       nextRunAt,
 		NextRuns:        nextRuns,
 		UpdatedAt:       job.UpdatedAt,
 	}
 }
 
-func mapCronJobRunResp(run model.CronJobRun) dto.CronJobRunResp {
+func mapCronJobRunResp(run model.CronJobRun, timezone string) dto.CronJobRunResp {
 	return dto.CronJobRunResp{
 		ID:           run.ID.String(),
 		JobID:        run.JobID.String(),
@@ -796,8 +851,8 @@ func mapCronJobRunResp(run model.CronJobRun) dto.CronJobRunResp {
 		Status:       run.Status,
 		AffectedRows: run.AffectedRows,
 		OutputLog:    run.OutputLog,
-		StartedAt:    run.StartedAt,
-		FinishedAt:   run.FinishedAt,
+		StartedAt:    *cronTimeInTimezone(&run.StartedAt, timezone),
+		FinishedAt:   cronTimeInTimezone(run.FinishedAt, timezone),
 	}
 }
 

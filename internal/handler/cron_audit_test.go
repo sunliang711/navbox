@@ -49,6 +49,21 @@ type stubCronService struct {
 	err     error
 }
 
+func (s *stubCronService) GetTimezone(_ context.Context) (dto.CronTimezoneResp, error) {
+	return dto.CronTimezoneResp{Timezone: "UTC"}, s.err
+}
+
+func (s *stubCronService) UpdateTimezone(_ context.Context, timezone string) (dto.CronTimezoneResp, error) {
+	if _, err := time.LoadLocation(timezone); err != nil {
+		return dto.CronTimezoneResp{}, service.ErrInvalidInput
+	}
+	return dto.CronTimezoneResp{Timezone: timezone}, s.err
+}
+
+func (s *stubCronService) PreviewSchedule(_ context.Context, expr string, count int) ([]time.Time, error) {
+	return service.PreviewCron(expr, count)
+}
+
 func (s *stubCronService) ListJobs(_ context.Context) ([]dto.CronJobResp, error) {
 	return s.jobs, s.err
 }

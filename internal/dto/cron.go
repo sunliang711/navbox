@@ -53,6 +53,16 @@ type PreviewCronResp struct {
 	NextRuns []time.Time `json:"next_runs"`
 }
 
+type CronTimezoneResp struct {
+	Timezone               string `json:"timezone"`
+	UTCOffsetSeconds       int    `json:"utc_offset_seconds"`
+	ServerUTCOffsetSeconds int    `json:"server_utc_offset_seconds"`
+}
+
+type UpdateCronTimezoneReq struct {
+	Timezone string `json:"timezone" binding:"required,max=100"`
+}
+
 type UpdateCronJobReq struct {
 	CronExpr   string          `json:"cron_expr"`
 	Enabled    bool            `json:"enabled"`
